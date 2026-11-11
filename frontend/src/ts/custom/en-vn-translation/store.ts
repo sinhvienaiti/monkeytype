@@ -47,6 +47,7 @@ const LearningModeSchema = z.enum([
   "correction",
   "transformation",
   "sentence-listening",
+  "english-activity",
 ]);
 
 const EnVnTranslationSettingsSchema = z.object({
@@ -104,6 +105,7 @@ export type RichPracticeLearningMode = Extract<
   | "correction"
   | "transformation"
   | "sentence-listening"
+  | "english-activity"
 >;
 
 const richPracticeLearningModes = new Set<LearningMode>([
@@ -112,6 +114,7 @@ const richPracticeLearningModes = new Set<LearningMode>([
   "correction",
   "transformation",
   "sentence-listening",
+  "english-activity",
 ]);
 
 export function isRichPracticeLearningMode(

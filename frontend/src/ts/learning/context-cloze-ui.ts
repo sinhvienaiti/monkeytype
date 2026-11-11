@@ -44,7 +44,7 @@ function setFeedback(
 function postAttempt(
   event: ReturnType<typeof buildContextClozeLearningEvent>,
 ): void {
-  if (window.parent === window) return;
+  if (event === null || window.parent === window) return;
 
   requestSequence++;
   window.parent.postMessage(
@@ -86,7 +86,9 @@ function renderCurrent(): void {
   type.textContent =
     current.entityType === "grammar"
       ? `Grammar · ${current.entityId}`
-      : "Vocabulary";
+      : current.entityType === "sentence"
+        ? "Sentence cloze"
+        : "Vocabulary";
   topic.textContent =
     `Level ${current.level} · ${current.cefr} · ${current.topic}`;
   prompt.textContent = current.maskedSentence;
@@ -143,6 +145,11 @@ function submitAnswer(): void {
 
   if (validation.correct) {
     setFeedback("Correct · context attempt recorded.", "correct");
+  } else if (validation.outcome === "needs-review") {
+    setFeedback(
+      `Open answer · compare with: ${current.target} (not scored)`,
+      "idle",
+    );
   } else {
     setFeedback(
       `${validation.errorType ?? "wrong-form"} · expected: ${current.target}`,

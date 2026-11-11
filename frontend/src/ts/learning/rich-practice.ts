@@ -1,3 +1,10 @@
+import { getActiveEnglishActivityItems } from "./english-activity";
+import {
+  evaluateEnglishAnswer,
+  hasVerifiedTargetAttribution,
+  type EnglishGradingOutcome,
+  type EnglishGradingReason,
+} from "./grading";
 import {
   loadPublishedGrammarLessons,
   loadPublishedPracticeExercises,
@@ -5,61 +12,38 @@ import {
   type PublishedEnglishExerciseType,
   type PublishedGrammarTopic,
 } from "./rich-content";
+import type {
+  RichPracticeExerciseItem,
+  RichPracticeItem,
+  RichPracticeLessonItem,
+  RichPracticeMode,
+} from "./rich-practice-types";
 
-export type RichPracticeMode =
-  | "grammar-lesson"
-  | "translation"
-  | "correction"
-  | "transformation"
-  | "sentence-listening";
-
-export type RichPracticeExerciseItem = {
-  kind: "exercise";
-  id: string;
-  mode: Exclude<RichPracticeMode, "grammar-lesson">;
-  title: string;
-  prompt: string;
-  acceptedAnswers: string[];
-  targetIds: string[];
-  sourceSentenceIds: string[];
-  cefr?: string;
-};
-
-export type RichPracticeLessonItem = {
-  kind: "lesson";
-  id: string;
-  mode: "grammar-lesson";
-  title: string;
-  objective: string;
-  conceptEn: string;
-  conceptVi: string;
-  formulae: string[];
-  whenToUse: string[];
-  examples: string[];
-  cefr: string;
-};
-
-export type RichPracticeItem =
-  | RichPracticeExerciseItem
-  | RichPracticeLessonItem;
+export type {
+  RichPracticeExerciseItem,
+  RichPracticeItem,
+  RichPracticeLessonItem,
+  RichPracticeMode,
+} from "./rich-practice-types";
 
 export type RichPracticeValidation = {
+  /** True only for `outcome === "correct"`. */
   correct: boolean;
+  /** Three-way v2 outcome; `needs-review` never produces a v1 `wrong` event. */
+  outcome: EnglishGradingOutcome;
   matchedAnswer?: string;
   normalizedAnswer: string;
   errorType?: string;
+  reasonCode?: EnglishGradingReason;
+  note?: string;
 };
 
 export type RichPracticeLearningEvent = {
   version: 1;
-  entityType: "grammar" | "sentence";
+  entityType: "vocabulary" | "grammar" | "sentence";
   entityId: string;
   gameId: "monkeytype";
-  activityType:
-    | "translation"
-    | "error-correction"
-    | "transformation"
-    | "listening-typing";
+  activityType: string;
   result: "correct" | "wrong";
   occurredAt: string;
   responseMs: number;
@@ -71,7 +55,7 @@ export type RichPracticeLearningEvent = {
 };
 
 const exerciseTypeByMode: Record<
-  Exclude<RichPracticeMode, "grammar-lesson">,
+  Exclude<RichPracticeMode, "grammar-lesson" | "english-activity">,
   PublishedEnglishExerciseType
 > = {
   translation: "translation",
@@ -80,19 +64,11 @@ const exerciseTypeByMode: Record<
   "sentence-listening": "listening-typing",
 };
 
-function normalizeAnswer(value: string): string {
-  return value
-    .normalize("NFC")
-    .trim()
-    .replace(/\s+/g, " ")
-    .replace(/\s+([,.;:!?])/g, "$1")
-    .toLocaleLowerCase("en-US");
-}
-
 function exerciseTitle(mode: RichPracticeExerciseItem["mode"]): string {
   if (mode === "translation") return "Translation";
   if (mode === "correction") return "Error correction";
   if (mode === "transformation") return "Sentence transformation";
+  if (mode === "english-activity") return "English activity";
   return "Listen and type";
 }
 
@@ -110,6 +86,10 @@ export function exerciseToRichPracticeItem(
     targetIds: [...exercise.targetIds],
     sourceSentenceIds: [...exercise.sourceSentenceIds],
     ...(exercise.cefr === undefined ? {} : { cefr: exercise.cefr }),
+    activity: exercise.type,
+    targetConfidence: exercise.targetConfidence,
+    ...(exercise.gradingMode === undefined ? {} : { gradingMode: exercise.gradingMode }),
+    ...(exercise.normalization === undefined ? {} : { normalization: exercise.normalization }),
   };
 }
 
@@ -142,6 +122,9 @@ export async function prepareRichPracticeItems(
   limit = 20,
 ): Promise<RichPracticeItem[]> {
   const bounded = Math.min(40, Math.max(1, Math.floor(limit)));
+  if (mode === "english-activity") {
+    return getActiveEnglishActivityItems().slice(0, 100);
+  }
   if (mode === "grammar-lesson") {
     return (await loadPublishedGrammarLessons(cefr, bounded)).map(
       grammarToRichPracticeLesson,
@@ -154,35 +137,61 @@ export async function prepareRichPracticeItems(
   ).map((exercise) => exerciseToRichPracticeItem(exercise, mode));
 }
 
+function defaultErrorType(item: RichPracticeExerciseItem): string {
+  if (item.activity === "contextual-usage") return "context";
+  if (item.activity === "translation" || item.mode === "translation") return "translation";
+  if (item.activity === "error-correction" || item.mode === "correction") return "correction";
+  if (item.activity === "listening-typing" || item.mode === "sentence-listening") return "spelling";
+  return "wrong-form";
+}
+
 export function validateRichPracticeAnswer(
   item: RichPracticeExerciseItem,
   answer: string,
 ): RichPracticeValidation {
-  const normalizedAnswer = normalizeAnswer(answer);
-  const matchedAnswer = item.acceptedAnswers.find(
-    (candidate) => normalizeAnswer(candidate) === normalizedAnswer,
-  );
-  if (matchedAnswer !== undefined) {
-    return { correct: true, matchedAnswer, normalizedAnswer };
+  const evaluation = evaluateEnglishAnswer(item, answer);
+  const normalizedAnswer = evaluation.normalizedInput;
+  if (evaluation.outcome === "correct") {
+    return {
+      correct: true,
+      outcome: "correct",
+      normalizedAnswer,
+      ...(evaluation.matchedAnswer === undefined ? {} : { matchedAnswer: evaluation.matchedAnswer }),
+    };
   }
-
+  if (evaluation.outcome === "needs-review") {
+    return {
+      correct: false,
+      outcome: "needs-review",
+      normalizedAnswer,
+      reasonCode: "open-response-needs-review",
+    };
+  }
+  const reason = evaluation.reasonCode;
   const errorType =
-    item.mode === "translation"
-      ? "translation"
-      : item.mode === "correction"
-        ? "correction"
-        : item.mode === "sentence-listening"
-          ? "spelling"
-          : "wrong-form";
-  return { correct: false, normalizedAnswer, errorType };
+    reason === "less-suitable-context"
+      ? "context"
+      : reason === "punctuation-mismatch"
+        ? "punctuation"
+        : reason === "capitalization-mismatch" ||
+            reason === "capitalization-and-punctuation-mismatch"
+          ? "capitalization"
+          : defaultErrorType(item);
+  return {
+    correct: false,
+    outcome: "incorrect",
+    normalizedAnswer,
+    errorType,
+    ...(reason === undefined ? {} : { reasonCode: reason }),
+    ...(evaluation.note === undefined ? {} : { note: evaluation.note }),
+  };
 }
 
-function activityType(
-  mode: RichPracticeExerciseItem["mode"],
-): RichPracticeLearningEvent["activityType"] {
-  if (mode === "correction") return "error-correction";
-  if (mode === "sentence-listening") return "listening-typing";
-  return mode;
+function activityType(item: RichPracticeExerciseItem): string {
+  if (item.mode === "correction") return "error-correction";
+  if (item.mode === "sentence-listening") return "listening-typing";
+  if (item.mode === "english-activity") return item.activity;
+  return item.mode;
 }
 
 export function buildRichPracticeLearningEvents(options: {
@@ -194,6 +203,9 @@ export function buildRichPracticeLearningEvents(options: {
   replayUsed: boolean;
   occurredAt?: string;
 }): RichPracticeLearningEvent[] {
+  // Open / guided answers are never a v1 "wrong": nothing is recorded.
+  if (options.validation.outcome === "needs-review") return [];
+
   const expectedAnswer =
     options.validation.matchedAnswer ?? options.item.acceptedAnswers[0];
   if (expectedAnswer === undefined) {
@@ -203,7 +215,7 @@ export function buildRichPracticeLearningEvents(options: {
   const common = {
     version: 1 as const,
     gameId: "monkeytype" as const,
-    activityType: activityType(options.item.mode),
+    activityType: activityType(options.item),
     result: options.validation.correct ? ("correct" as const) : ("wrong" as const),
     occurredAt: options.occurredAt ?? new Date().toISOString(),
     responseMs: Math.max(0, Math.round(options.responseMs)),
@@ -217,11 +229,28 @@ export function buildRichPracticeLearningEvents(options: {
   };
 
   const events: RichPracticeLearningEvent[] = [];
-  const grammarIds = options.item.targetIds.filter((id) =>
-    id.startsWith("gr."),
-  );
-  for (const id of grammarIds) {
-    events.push({ ...common, entityType: "grammar", entityId: id });
+  if (options.item.entityType !== undefined && options.item.entityId !== undefined) {
+    // Portal-authored dataset item: the parent already chose the entity.
+    // Rotational grammar attribution is dropped rather than polluting mastery.
+    if (
+      options.item.entityType !== "grammar" ||
+      hasVerifiedTargetAttribution(options.item)
+    ) {
+      events.push({
+        ...common,
+        entityType: options.item.entityType,
+        entityId: options.item.entityId,
+      });
+    }
+    return events;
+  }
+  if (hasVerifiedTargetAttribution(options.item)) {
+    // E11 rotational gr.* assignments must not feed grammar mastery.
+    for (const id of options.item.targetIds) {
+      if (id.startsWith("gr.")) {
+        events.push({ ...common, entityType: "grammar", entityId: id });
+      }
+    }
   }
 
   const sentenceId = options.item.sourceSentenceIds[0];

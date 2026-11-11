@@ -7,9 +7,16 @@ import {
   prepareLevelPassages,
   type TypingTextPassage,
 } from "../custom/typing-text-library";
+import {
+  evaluateEnglishAnswer,
+  type EnglishGradingMode,
+  type EnglishGradingOutcome,
+  type EnglishNormalizationOptions,
+  type EnglishTargetConfidence,
+} from "./grading";
 import { loadPublishedContextClozeExercises } from "./rich-content";
 
-export type ContextClozeEntityType = "vocabulary" | "grammar";
+export type ContextClozeEntityType = "vocabulary" | "grammar" | "sentence";
 
 export type ContextClozeExercise = {
   version: 1;
@@ -25,10 +32,15 @@ export type ContextClozeExercise = {
   entityType: ContextClozeEntityType;
   entityId: string;
   grammarId?: string;
+  /** Published records carry attribution confidence; derived ones are verified. */
+  targetConfidence?: EnglishTargetConfidence;
+  gradingMode?: EnglishGradingMode;
+  normalization?: EnglishNormalizationOptions;
 };
 
 export type ContextClozeValidation = {
   correct: boolean;
+  outcome: EnglishGradingOutcome;
   normalizedAnswer: string;
   matchedAnswer?: string;
   errorType?: "spelling" | "wrong-form" | "wrong-tense";
@@ -271,19 +283,27 @@ export function validateContextClozeAnswer(
   const normalizedAnswer = normalizePhrase(answer);
   const primary = normalizePhrase(exercise.target);
   const accepted = exercise.acceptedAnswers ?? [exercise.target];
-  const matched = accepted.find(
-    (candidate) => normalizePhrase(candidate) === normalizedAnswer,
+  const evaluation = evaluateEnglishAnswer(
+    {
+      acceptedAnswers: accepted,
+      answerText: exercise.target,
+      ...(exercise.gradingMode === undefined ? {} : { gradingMode: exercise.gradingMode }),
+      ...(exercise.normalization === undefined ? {} : { normalization: exercise.normalization }),
+    },
+    answer,
   );
-  const correct = matched !== undefined;
+  const matched = evaluation.matchedAnswer;
+  const correct = evaluation.outcome === "correct";
   return {
     correct,
+    outcome: evaluation.outcome,
     normalizedAnswer,
     ...(correct &&
     matched !== undefined &&
     normalizePhrase(matched) !== primary
       ? { matchedAnswer: matched }
       : {}),
-    ...(correct
+    ...(evaluation.outcome !== "incorrect"
       ? {}
       : {
           errorType:
@@ -303,7 +323,8 @@ export function buildContextClozeLearningEvent(options: {
   responseMs: number;
   hintUsed: boolean;
   occurredAt?: string;
-}): ContextClozeLearningEvent {
+}): ContextClozeLearningEvent | null {
+  if (options.validation.outcome === "needs-review") return null;
   return {
     version: 1,
     entityType: options.exercise.entityType,

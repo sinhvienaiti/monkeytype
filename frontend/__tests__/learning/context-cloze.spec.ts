@@ -152,10 +152,12 @@ describe("Context / Cloze", () => {
 
     expect(validateContextClozeAnswer(exercise, "School")).toEqual({
       correct: true,
+      outcome: "correct",
       normalizedAnswer: "school",
     });
     expect(validateContextClozeAnswer(exercise, "schol")).toEqual({
       correct: false,
+      outcome: "incorrect",
       normalizedAnswer: "schol",
       errorType: "spelling",
     });

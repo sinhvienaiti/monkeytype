@@ -43,6 +43,7 @@ describe("Rich practice engine", () => {
         acceptedAnswers: ["I work at home.", "I work from home."],
         sourceSentenceIds: ["sent.00000001"],
         cefr: "A1",
+        targetConfidence: "verified",
       },
       "translation",
     );
@@ -83,6 +84,7 @@ describe("Rich practice engine", () => {
         targetIds: ["gr.a1.present-simple-routines"],
         acceptedAnswers: ["She works here."],
         sourceSentenceIds: ["sent.00000002"],
+        targetConfidence: "verified",
       },
       "sentence-listening",
     );
@@ -94,6 +96,60 @@ describe("Rich practice engine", () => {
     expect(richPracticeHint(item, 0)).toEqual({
       revealed: "S",
       nextRevealedCharacters: 1,
+    });
+  });
+});
+
+describe("Rich practice v2 grading gates", () => {
+  it("accepts contraction variants and skips grammar mastery for rotational E11 targets", () => {
+    const item = exerciseToRichPracticeItem(
+      {
+        schemaVersion: 1,
+        id: "ex.transformation.e11.03.0007",
+        type: "transformation",
+        prompt: "Rewrite: It is not possible.",
+        targetIds: ["gr.b1.past-simple"],
+        acceptedAnswers: ["It isn't possible.", "It cannot be."],
+        sourceSentenceIds: ["sent.tatoeba.99"],
+        cefr: "B1",
+        targetConfidence: "unverified-rotational",
+      },
+      "transformation",
+    );
+    const validation = validateRichPracticeAnswer(item, "it is not possible");
+    expect(validation).toMatchObject({ correct: true, outcome: "correct" });
+    const events = buildRichPracticeLearningEvents({
+      item,
+      answer: "it is not possible",
+      validation,
+      responseMs: 10,
+      hintUsed: false,
+      replayUsed: false,
+    });
+    expect(events.map((event) => event.entityType)).toEqual(["sentence"]);
+  });
+
+  it("marks less suitable context choices as context errors", () => {
+    const item = {
+      ...exerciseToRichPracticeItem(
+        {
+          schemaVersion: 1,
+          id: "ex.ctx.00000001",
+          type: "contextual-usage",
+          prompt: "I ___ coffee.",
+          targetIds: ["gr.a1.present-simple-routines"],
+          acceptedAnswers: ["drink"],
+          sourceSentenceIds: [],
+          targetConfidence: "verified",
+        },
+        "translation",
+      ),
+      activity: "contextual-usage",
+    };
+    expect(validateRichPracticeAnswer(item, "drinks")).toMatchObject({
+      correct: false,
+      outcome: "incorrect",
+      errorType: "context",
     });
   });
 });

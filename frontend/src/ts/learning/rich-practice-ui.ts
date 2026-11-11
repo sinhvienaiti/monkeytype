@@ -46,6 +46,7 @@ function modeLabel(mode: RichPracticeLearningMode): string {
   if (mode === "translation") return "Translation";
   if (mode === "correction") return "Error correction";
   if (mode === "transformation") return "Sentence transformation";
+  if (mode === "english-activity") return "English activity";
   return "Sentence listening";
 }
 
@@ -85,12 +86,18 @@ function setDetails(lines: readonly string[]): void {
   details.classList.toggle("hidden", details.textContent === "");
 }
 
+function isListening(item: RichPracticeExerciseItem): boolean {
+  return (
+    item.mode === "sentence-listening" || item.activity === "listening-typing"
+  );
+}
+
 function speakExercise(
   item: RichPracticeExerciseItem,
   explicitReplay: boolean,
 ): void {
-  if (item.mode !== "sentence-listening") return;
-  const expected = item.acceptedAnswers[0];
+  if (!isListening(item)) return;
+  const expected = item.audioText ?? item.acceptedAnswers[0];
   if (expected === undefined) return;
   if (explicitReplay) replayUsed = true;
   speakEnglish(expected, getSettings());
@@ -215,12 +222,13 @@ function renderCurrent(): void {
   }
 
   type.textContent = item.title;
-  prompt.textContent =
-    item.mode === "sentence-listening"
-      ? "Listen and type the complete English sentence."
-      : item.prompt;
+  prompt.textContent = isListening(item)
+    ? "Listen and type the complete English sentence."
+    : item.prompt;
   secondary.textContent = [
+    item.secondaryText ?? "",
     item.cefr ?? "",
+    item.gradingMode === "guided-self-check" ? "open answer · self-check" : "",
     item.id,
   ].filter(Boolean).join(" · ");
   secondary.classList.toggle("hidden", secondary.textContent === "");
@@ -232,7 +240,7 @@ function renderCurrent(): void {
     item.mode === "correction"
       ? "Type the corrected sentence"
       : "Type your answer";
-  replay.hidden = item.mode !== "sentence-listening";
+  replay.hidden = !isListening(item);
   replay.disabled = false;
   reveal.hidden = false;
   reveal.disabled = false;
@@ -242,7 +250,7 @@ function renderCurrent(): void {
   next.textContent = "next";
   input.focus();
 
-  if (item.mode === "sentence-listening") {
+  if (isListening(item)) {
     window.setTimeout(() => speakExercise(item, false), 80);
   }
 }
@@ -284,12 +292,16 @@ function submitAnswer(): void {
   input.disabled = true;
   submit.disabled = true;
   next.disabled = false;
+  const expected = item.acceptedAnswers[0] ?? "";
   if (validation.correct) {
     setFeedback("Correct · learning attempt recorded.", "correct");
+  } else if (validation.outcome === "needs-review") {
+    // Open / guided answer: shown for self-check, never recorded as wrong.
+    setFeedback(`Open answer · compare with: ${expected} (not scored)`, "idle");
   } else {
-    const expected = item.acceptedAnswers[0] ?? "";
+    const note = validation.note === undefined ? "" : ` · ${validation.note}`;
     setFeedback(
-      `${validation.errorType ?? "needs-review"} · expected: ${expected}`,
+      `${validation.errorType ?? "incorrect"} · expected: ${expected}${note}`,
       "wrong",
     );
   }
